@@ -11,7 +11,8 @@ SAVE_FILE = os.path.join(BASE_DIR, "schedule.json")
 
 # Load Babell Bold font file into Windows memory session
 FONT_PATH = os.path.join(BASE_DIR, "Babell Bold.ttf")
-if os.path.exists(FONT_PATH):
+# CHANGED: also checks the system is Windows (ctypes.windll only exists on Windows)
+if os.name == "nt" and os.path.exists(FONT_PATH):
     ctypes.windll.gdi32.AddFontResourceExW(FONT_PATH, 0x10, 0)
 
 class IBPlannerApp:
@@ -133,9 +134,11 @@ class IBPlannerApp:
         ttk.Label(self.tab_tests, text="Upcoming Exams Priority List", style="SubHeader.TLabel").pack(pady=5)
 
         # Listbox displaying exams sorted by urgency/due date
+        # CHANGED: exportselection=False keeps the selected exam highlighted when the user clicks in another widget
         self.lst_exams = tk.Listbox(
             self.tab_tests, width=90, height=4, font=self.font_body, 
-            bg="#FFFFFF", fg=self.COLOR_PRIMARY, selectbackground=self.COLOR_ACCENT, selectforeground=self.COLOR_PRIMARY, bd=1
+            bg="#FFFFFF", fg=self.COLOR_PRIMARY, selectbackground=self.COLOR_ACCENT, selectforeground=self.COLOR_PRIMARY, bd=1,
+            exportselection=False
         )
         self.lst_exams.pack(pady=8)
         self.lst_exams.bind("<<ListboxSelect>>", self.on_test_select)
@@ -159,7 +162,12 @@ class IBPlannerApp:
     def save_test_input(self):
         sub = self.entry_subject.get().strip()
         date_str = self.entry_date.get().strip()
-        topics = [t.strip() for t in self.entry_topics.get().split(",") if t.strip()]
+        # CHANGED: splits the topics by comma and skips empty or repeated topic names (a repeated name would tick both boxes at once)
+        topics = []
+        for t in self.entry_topics.get().split(","):
+            t = t.strip()
+            if t and t not in topics:
+                topics.append(t)
         diff = int(self.scale_diff.get())
 
         if not sub or not date_str or not topics:
@@ -194,12 +202,15 @@ class IBPlannerApp:
 
         # The listbox is sorted by date, so look up the test in the same sorted order
         sorted_tests = sorted(self.manager.all_tests, key=lambda t: t.due_date)
-        self.manager.all_tests.remove(sorted_tests[selected[0]])
+        # CHANGED: uses the manager's remove_test method instead of changing all_tests directly
+        self.manager.remove_test(sorted_tests[selected[0]])
         self.manager.save_to_json()
         self.refresh_exam_list()
 
         for w in self.frame_topics.winfo_children():
             w.destroy()
+        # NEW: resets the tracker title so the deleted test's name disappears
+        self.frame_topics.config(text=" TOPIC COMPLETION TRACKER ")
 
     # Sorts all the user's exams by due date and updates the main listbox text with the latest progress
     def refresh_exam_list(self):
@@ -227,8 +238,11 @@ class IBPlannerApp:
 
         self.frame_topics.config(text=f" TOPIC COMPLETION TRACKER: {test.subject.upper()} ")
 
+        # NEW: keeps a reference to every checkbox variable, otherwise Python can delete them and the boxes show the wrong state
+        self.topic_vars = []
         for topic in test.topics:
             var = tk.BooleanVar(value=(topic in test.completed_topics))
+            self.topic_vars.append(var)
             chk = ttk.Checkbutton(
                 self.frame_topics,
                 text=f"  {topic}",
@@ -348,6 +362,8 @@ class IBPlannerApp:
         tk.Label(legend_frame, text=" Free ", font=("Georgia", 10, "bold"), bg="#FFFFFF", fg="#000000", bd=1, relief="solid").pack(side="left", padx=5)
         tk.Label(legend_frame, text=" Blocked Activity ", font=("Georgia", 10, "bold"), bg="#FF8989", fg="#FFFFFF", bd=1, relief="solid").pack(side="left", padx=5)
         tk.Label(legend_frame, text=" Study Slot ", font=("Georgia", 10, "bold"), bg="#0079D2", fg="#FFFFFF", bd=1, relief="solid").pack(side="left", padx=5)
+        # NEW: legend entry for hours that have already passed today
+        tk.Label(legend_frame, text=" Past ", font=("Georgia", 10, "bold"), bg="#D9D9D9", fg="#666666", bd=1, relief="solid").pack(side="left", padx=5)
 
         # Scrollable canvas setup for calendar display 
         self.canvas = tk.Canvas(self.tab_dashboard, bg="#FFFFFF")
@@ -386,12 +402,21 @@ class IBPlannerApp:
         for h in range(16):
             ttk.Label(self.frame_calendar, text=f"{h+7:02d}:00", font=("Georgia", 9, "bold")).grid(row=0, column=h+1, padx=3, pady=6)
 
+        # NEW: today's date and the current hour, used to show hours that have already passed as "Past"
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        now_hour = datetime.now().hour
+
         # Iterate through each date and render cell states (0 = Free, 1 = Blocked, String = Study)
         for r_idx, date_str in enumerate(dates):
             ttk.Label(self.frame_calendar, text=date_str, font=self.font_bold).grid(row=r_idx+1, column=0, padx=6, pady=4)
             slots = self.manager.days_dict[date_str]
             for c_idx, state in enumerate(slots):
-                if state == 0:
+                # NEW: a free slot on today's row at or before the current hour is shown as Past (display only)
+                if state == 0 and date_str == today_str and c_idx + 7 <= now_hour:
+                    color = "#D9D9D9"
+                    text_color = "#666666"
+                    display_text = "Past"
+                elif state == 0:
                     color = "#FFFFFF"
                     text_color = "#888888"
                     display_text = "Free"
